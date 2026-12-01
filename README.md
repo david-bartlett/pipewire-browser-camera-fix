@@ -63,7 +63,7 @@ portal	id=com.google.Chrome	state=yes
 
 The kinds are `chrome`, `firefox`, `firefox-none` (with `installed=yes` when Firefox is there but has never been opened), `firefox-unused`, `portal`, `chrome-none`, `portal-none`, `portal-unreachable` and `no-python`. The comment above `status_report` in the script lists every field. Ignore fields you don't know: more may be added.
 
-`--enable` and `--disable` take a `target` from `--status`: a Chrome-family profile folder, or a Firefox `prefs.js`. Only profiles the script finds itself are changed. `--enable` turns the flag or pref on; `--disable` puts it back to the browser's own default (snap Firefox: off). They refuse, with the reason, while that browser runs, for snap Firefox (`--enable`) and where a `user.js` decides, and exit 1 if any target wasn't changed. Each change is recorded like any other, so `--undo` still goes back to how things were before the first change.
+`--enable` and `--disable` take a `target` from `--status`: a Chrome-family profile folder, or a Firefox `prefs.js`. Only profiles the script finds itself are changed. `--enable` turns the flag or pref on; `--disable` turns it off. Off is the browser's own default where that's off. Where the default is on (snap Firefox, and a distro's Firefox that turns it on, as Fedora's does), off is written into the profile, so off is always off. They refuse, with the reason, while that browser runs, for snap Firefox (`--enable`) and where a `user.js` decides, and exit 1 if any target wasn't changed. Each change is recorded like any other, so `--undo` still goes back to how things were before the first change.
 
 `--allow ID` stores the portal camera permission for one app ID that `--status` lists: for a stored "no", or for "not set" on a desktop that can't show the dialog (GNOME). `--allow ''` is the empty ID (below), and only clears a stored "no" there. It's recorded too, so `--undo` puts back what was there.
 
@@ -84,7 +84,7 @@ Edge has no entry for the PipeWire camera in `edge://flags`, so there's nothing 
 - **The AUR package** (Arch, EndeavourOS, CachyOS): its launcher reads `~/.config/microsoft-edge-stable-flags.conf` (`-beta`, `-dev` for those). The script adds the switch there, or adds the feature to an `--enable-features=` line you already have (Chromium only takes the last one). The file can only hold switches: the launcher passes all of it, so there's no comment in it.
 - **Microsoft's own packages** (Ubuntu, Mint, Fedora): the launcher reads no such file, so the script makes a copy of Edge's menu entry in `~/.local/share/applications/` with the switch added. It's marked as the script's, it only applies when Edge is started from the menu, and it hides the system's entry until it's removed. A copy of your own is left alone.
 
-Edge doesn't rewrite either file, so it needn't be closed; the switch applies the next time it starts. `--undo` takes it out again (and removes a file or copy the script made).
+Edge doesn't rewrite either file, so it needn't be closed; the switch applies the next time it starts. `--undo` takes it out again (and removes a file the script made). Its copy of the menu entry is removed only while it's still Edge's entry plus the switch; if you've edited it, only the switch and the mark come out and your copy stays. `--disable` does the same.
 
 ### Browsers never opened, and GNOME Web
 
@@ -160,9 +160,9 @@ The list of changes is kept in `~/.local/state/pipewire-browser-camera-fix/chang
 - it removes the portal permissions it added;
 - it puts a "no" it changed back to "no";
 - it restores each Firefox pref to its previous value;
-- it puts each Chrome profile's flag back to what it was (Default, Enabled or Disabled) where the script changed it, and removes the backup.
+- it puts each Chrome profile's flag back to what it was (Default, Enabled or Disabled) where the script changed it, and removes the backup. A flag you've changed since (to Disabled, say) is left as it is.
 
-Only the first change to each profile or browser ID is recorded, so running the script again later (after you changed something back, say) doesn't replace what it was before the first run.
+Each change is recorded before it's made: if the list can't be written, nothing is changed. Only the first change to each profile or browser ID is recorded, so running the script again later (after you changed something back, say) doesn't replace what it was before the first run.
 
 Anything `--undo` can't put back stays in the list, and it tells you which and exits with an error. That might be a browser that's running, the portal not answering, or a file it couldn't write. Close that browser, or fix what it says, and run `--undo` again: it retries just those. Something you've changed yourself since isn't put back; it's left as it is and dropped from the list.
 
@@ -180,6 +180,7 @@ Changes made before the project was renamed are in `~/.local/state/browser-camer
 
 ```bash
 ./tests/test-pipewire-browser-camera-fix.sh
+./tests/test-undo-records.sh
 ```
 
-These need no browser, portal or session bus. They cover the app IDs, stored decisions, Firefox profiles (including Firefox running, profiles Firefox doesn't use, package defaults and `user.js`), the Chrome flag, `--check` and `--undo` (including what it keeps when something can't be put back), and `--status`, `--enable` and `--disable`.
+These need no browser, portal or session bus. They cover the app IDs, stored decisions, Firefox profiles (including Firefox running, profiles Firefox doesn't use, package defaults and `user.js`), the Chrome flag, `--check` and `--undo` (including what it keeps when something can't be put back), and `--status`, `--enable` and `--disable`. `test-undo-records.sh` runs the whole script: what `--undo` keeps and retries, a change recorded before it's made, a failed `flatpak ps`, and `--undo` leaving what you've changed since (the same test is in galaxybook-intel-camera).

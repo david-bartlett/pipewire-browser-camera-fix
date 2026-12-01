@@ -33,8 +33,11 @@
 #   --status  the same checks as --check, as tab-separated lines for other
 #             programs (a settings window, say); changes nothing
 #   --enable TARGET, --disable TARGET
-#             turn one browser's setting on, or back to the browser's own
-#             default (snap Firefox: off). TARGET is a Chrome-family profile
+#             turn one browser's setting on or off. Off is the browser's own
+#             default where that's off; where it's on (snap Firefox, which
+#             can crash on PipeWire, and a distro's Firefox that turns it on,
+#             as Fedora's does), off is written into the profile, so off is
+#             always off. TARGET is a Chrome-family profile
 #             folder, a Firefox prefs.js or an Edge command (Edge's switch goes
 #             in its flags file or menu entry), as --status lists them. Can be
 #             given more than once; recorded for --undo like any change.
@@ -143,9 +146,39 @@ ask_always() {
     answer_yes no "$answer"
 }
 
+# Adds a line to the record; fails if it couldn't be written.
 record() {
-    mkdir -p "${STATE_FILE%/*}"
-    grep -qxF "$*" "$STATE_FILE" 2>/dev/null || echo "$*" >> "$STATE_FILE"
+    mkdir -p "${STATE_FILE%/*}" 2>/dev/null || return 1
+    grep -qxF "$*" "$STATE_FILE" 2>/dev/null && return 0
+    printf '%s\n' "$*" 2>/dev/null >> "$STATE_FILE"
+}
+
+# Every change is recorded before it's made, so a change never happens with
+# nothing for --undo to find (Codex review 24D, finding 7):
+#   record_before KIND KEY LINE || <refuse the change>
+#   <the change> || record_drop
+# record_before keeps an existing record for KEY (recorded, below: the first
+# one holds the original) and otherwise writes LINE, failing if it can't.
+# record_drop takes back a line record_before has just added, when the change
+# then failed, so --undo has nothing that didn't happen.
+REC_NEW=""
+record_before() {  # kind key line
+    REC_NEW=""
+    recorded "$1" "$2" && return 0
+    record "$3" || return 1
+    REC_NEW=$3
+}
+record_drop() {
+    local tmp line=$REC_NEW
+    REC_NEW=""
+    [[ -n "$line" && -f "$STATE_FILE" ]] || return 0
+    tmp=$(mktemp "$STATE_FILE.XXXXXX") || return 0
+    grep -vxF -- "$line" "$STATE_FILE" > "$tmp"
+    if [[ -s "$tmp" ]]; then mv -f "$tmp" "$STATE_FILE"; else rm -f "$tmp" "$STATE_FILE"; fi
+}
+# The line every caller prints when the record can't be written.
+not_recorded() {  # label
+    echo "⚠ $1: couldn't save the record --undo needs (${STATE_FILE/#$HOME/\~}), so nothing was changed"
 }
 
 # Is there a record already for this profile or portal app ID? $1 is chrome,
@@ -275,6 +308,7 @@ native_command() {
     [[ "$path" != "${SNAP_BIN_DIR:-/snap/bin}"/* ]]
 }
 
+# shellcheck disable=SC2120  # $1 and $2 (the process and snap folders) are for the tests
 browser_portal_app_ids() {
     local proc="${1:-/proc}" snaps="${2:-/snap}" entry name
     {
@@ -530,7 +564,12 @@ chrome_running() {
         app=${dir#"$HOME"/.var/app/}
         app=${app%%/*}
         if command -v flatpak &>/dev/null; then
-            running=$(flatpak ps --columns=application 2>/dev/null) || running=""
+            # A query that fails says nothing: counted as running, so the
+            # profile is left alone (Codex review 24D, finding 8).
+            if ! running=$(flatpak ps --columns=application 2>/dev/null); then
+                echo "  (couldn't ask flatpak whether $app is running: treated as running)" >&2
+                return 0
+            fi
             grep -qxF "$app" <<< "$running"
             return
         fi
@@ -576,6 +615,11 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
 os.chmod(tmp, os.stat(path).st_mode & 0o7777)
 os.replace(tmp, path)
 EOF_PY
+}
+
+# chrome_flag's status in the words the browser's flags page uses.
+chrome_flag_word() {
+    case "$1" in ENABLED) echo Enabled ;; DISABLED) echo Disabled ;; *) echo Default ;; esac
 }
 
 # Older versions changed the flag through chromium-pipewire-camera (camera-relay
@@ -681,9 +725,9 @@ edge_desktop_name() {
     esac
 }
 edge_user_desktop() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/applications/$(edge_desktop_name "$1")"; }
-edge_system_desktop() {
-    local dir name
-    name=$(edge_desktop_name "$1")
+edge_system_desktop() { edge_system_desktop_named "$(edge_desktop_name "$1")"; }
+edge_system_desktop_named() {  # file name, e.g. microsoft-edge.desktop
+    local dir name=$1
     local IFS=:
     for dir in ${EDGE_DATA_DIRS:-${XDG_DATA_DIRS:-/usr/local/share:/usr/share}}; do
         [[ -f "$dir/applications/$name" ]] && { echo "$dir/applications/$name"; return 0; }
@@ -780,6 +824,29 @@ edge_state() {
     fi
 }
 
+# Takes back our copy of Edge's menu entry (--disable, --undo). Prints what
+# it did: "removed" when the copy, without our switch and mark, is still the
+# system's entry as it is now; otherwise "kept": the user edited it since (or
+# Edge's own entry changed), so only our switch and mark come out and the
+# file stays, with whatever else is in it (Codex review 24D, finding 2).
+# Fails, changing nothing, if it couldn't do either.
+edge_copy_remove() {  # our copy
+    local user=$1 sys tmp
+    tmp=$(mktemp "${user%/*}/.${user##*/}.XXXXXX") || return 1
+    grep -vxF "$EDGE_MARK" "$user" > "$tmp"
+    if (( $? > 1 )) || ! edge_features off "$tmp" desktop 2>/dev/null; then
+        rm -f "$tmp"; return 1
+    fi
+    if sys=$(edge_system_desktop_named "${user##*/}") && cmp -s "$tmp" "$sys"; then
+        rm -f "$tmp" && rm -f "$user" || return 1
+        echo removed
+    else
+        chmod --reference="$user" "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$user" || { rm -f "$tmp"; return 1; }
+        echo kept
+    fi
+}
+
 # edge_set CMD on|off LABEL: one line, ✓ or ⚠; recorded for --undo as
 # "edge-flags <before> <present|absent> <file>" or "edge-desktop <file>".
 edge_set() {
@@ -791,14 +858,15 @@ edge_set() {
         before=$(edge_features status "$file" flags 2>/dev/null) || before=off
         if [[ "$before" == "$want" ]]; then echo "✓ $label: already $want"; return 0; fi
         [[ -e "$file" ]] && existed=present || existed=absent
+        record_before edge "$file" "edge-flags $before $existed $file" || { not_recorded "$label"; return 1; }
         if edge_features "$want" "$file" flags 2>/dev/null; then
-            recorded edge "$file" || record "edge-flags $before $existed $file"
             # Nothing left in it (it was ours, or held only the switch): no
             # file, which is what an empty one means to the launcher anyway.
             [[ "$want" == off && -z "$(tr -d '[:space:]' < "$file")" ]] && rm -f "$file"
             echo "✓ $label: PipeWire camera switch $([[ "$want" == on ]] && echo added to || echo removed from) ${file/#$HOME/\~}. It takes effect the next time Edge starts."
             return 0
         fi
+        record_drop
         echo "⚠ $label: could not update ${file/#$HOME/\~}"; return 1
     fi
     user=$(edge_user_desktop "$cmd")
@@ -814,19 +882,20 @@ edge_set() {
             if [[ "$(edge_features status "$user" desktop 2>/dev/null)" == on ]]; then
                 echo "✓ $label: already on"; return 0
             fi
+            record_before edge "$user" "edge-desktop $user" || { not_recorded "$label"; return 1; }
             if edge_features on "$user" desktop 2>/dev/null; then
-                recorded edge "$user" || record "edge-desktop $user"
                 echo "✓ $label: PipeWire camera switch put back in its menu entry (${user/#$HOME/\~}). It takes effect the next time Edge is started from the menu."
                 return 0
             fi
+            record_drop
             echo "⚠ $label: could not update ${user/#$HOME/\~}"; return 1
         fi
         if ! sys=$(edge_system_desktop "$cmd"); then
             echo "⚠ $label: no menu entry to copy. Start it with --enable-features=$EDGE_FEATURE."; return 1
         fi
+        record_before edge "$user" "edge-desktop $user" || { not_recorded "$label"; return 1; }
         mkdir -p "${user%/*}" && { cat "$sys"; echo "$EDGE_MARK"; } > "$user.tmp.$$" && mv -f "$user.tmp.$$" "$user" \
-            && edge_features on "$user" desktop 2>/dev/null || { rm -f "$user.tmp.$$" "$user"; echo "⚠ $label: could not write ${user/#$HOME/\~}"; return 1; }
-        recorded edge "$user" || record "edge-desktop $user"
+            && edge_features on "$user" desktop 2>/dev/null || { rm -f "$user.tmp.$$" "$user"; record_drop; echo "⚠ $label: could not write ${user/#$HOME/\~}"; return 1; }
         echo "✓ $label: PipeWire camera switch added to its menu entry (${user/#$HOME/\~}). It takes effect the next time Edge is started from the menu."
         return 0
     fi
@@ -835,7 +904,10 @@ edge_set() {
         echo "⚠ $label: the switch is in your own copy of its menu entry (${user/#$HOME/\~}): remove it there by hand."
         return 1
     fi
-    rm -f "$user" && { echo "✓ $label: our copy of its menu entry removed; the system's entry is used again."; return 0; }
+    case "$(edge_copy_remove "$user")" in
+        removed) echo "✓ $label: our copy of its menu entry removed; the system's entry is used again."; return 0 ;;
+        kept)    echo "✓ $label: PipeWire camera switch taken out of ${user/#$HOME/\~}. It differs from Edge's own menu entry (edited since, or Edge's changed), so it was kept: delete it if you don't need it."; return 0 ;;
+    esac
     echo "⚠ $label: could not remove ${user/#$HOME/\~}"; return 1
 }
 
@@ -933,12 +1005,14 @@ check_chromium_flag() {
             continue
         fi
         before=$(chrome_flag "$dir" status 2>/dev/null) || before=""
+        if [[ -z "$before" ]]; then echo "  ⚠ $label: couldn't read its Local State"; continue; fi
+        record_before chrome "$dir" "chrome ${before// /-} $dir" || { echo "  $(not_recorded "$label")"; continue; }
         [[ -e "$dir/Local State$CHROME_BACKUP_SUFFIX" ]] \
             || cp -p "$dir/Local State" "$dir/Local State$CHROME_BACKUP_SUFFIX" 2>/dev/null || true
         if chrome_flag "$dir" set 1 2>/dev/null; then
-            recorded chrome "$dir" || record "chrome ${before// /-} $dir"
             echo "  ✓ $label: flag enabled (backup: Local State$CHROME_BACKUP_SUFFIX)"
         else
+            record_drop
             echo "  ⚠ $label: could not update Local State"
         fi
     done
@@ -1079,14 +1153,16 @@ check_firefox_pref() {
     for i in "${!change[@]}"; do
         prefs=${change[$i]}
         value=$(firefox_pref_value "$prefs")
+        record_before firefox "$prefs" "firefox $prefs ${value:-unset}" \
+            || { echo "  $(not_recorded "$(profile_label "$prefs")")"; continue; }
         if firefox_set_pref "$prefs" "${to[$i]}"; then
-            recorded firefox "$prefs" || record "firefox $prefs ${value:-unset}"
             if [[ "${to[$i]}" == true ]]; then
                 echo "  ✓ $(profile_label "$prefs"): pref on (backup: prefs.js$FF_BACKUP_SUFFIX)"
             else
                 echo "  ✓ $(profile_label "$prefs"): pref off (backup: prefs.js$FF_BACKUP_SUFFIX)"
             fi
         else
+            record_drop
             echo "  ⚠ $(profile_label "$prefs"): could not update prefs.js"
         fi
     done
@@ -1143,10 +1219,11 @@ check_portal() {
     if (( ${#unset_ids[@]} )) && \
        ask "Allow ${unset_ids[*]} to use the camera without the portal dialog? (The browser still asks per site.)"; then
         for id in "${unset_ids[@]}"; do
+            record_before portal "$id" "portal $id" || { echo "  $(not_recorded "$id")"; continue; }
             if portal_store SetPermission sbssas devices true camera "$id" 1 yes &>/dev/null; then
-                recorded portal "$id" || record "portal $id"
                 echo "  ✓ $id: allowed"
             else
+                record_drop
                 echo "  ⚠ $id: could not store the permission"
             fi
         done
@@ -1157,10 +1234,11 @@ check_portal() {
     # tell which, so this always asks — even under --yes.
     for id in "${denied_ids[@]}"; do
         if ask_always "${id:-(no app ID)} has a stored \"no\". Remove it and allow the camera?"; then
+            record_before portal "$id" "portal-was-no $id" || { echo "  $(not_recorded "${id:-(no app ID)}")"; continue; }
             if portal_store SetPermission sbssas devices true camera "$id" 1 yes &>/dev/null; then
-                recorded portal "$id" || record "portal-was-no $id"
                 echo "  ✓ ${id:-(no app ID)}: allowed"
             else
+                record_drop
                 echo "  ⚠ ${id:-(no app ID)}: could not change the permission"
             fi
         fi
@@ -1253,10 +1331,12 @@ undo_changes() {
                     echo "  – ${rest/#$HOME/\~} is gone, nothing to put back"
                 elif ! grep -qxF "$EDGE_MARK" "$rest"; then
                     echo "  – ${rest/#$HOME/\~} isn't ours any more, left as it is"
-                elif rm -f "$rest"; then
-                    echo "  ✓ Edge: our copy of its menu entry removed"
                 else
-                    undo_failed "$line" "Edge: couldn't remove ${rest/#$HOME/\~}"
+                    case "$(edge_copy_remove "$rest")" in
+                        removed) echo "  ✓ Edge: our copy of its menu entry removed" ;;
+                        kept)    echo "  ✓ Edge: PipeWire camera switch taken out of ${rest/#$HOME/\~}; kept, as it differs from Edge's own menu entry (edited since, or Edge's changed)" ;;
+                        *)       undo_failed "$line" "Edge: couldn't remove ${rest/#$HOME/\~}" ;;
+                    esac
                 fi ;;
             chrome)
                 # "chrome <state before> <profile folder>"
@@ -1266,6 +1346,24 @@ undo_changes() {
                 if chrome_running "$dir"; then
                     undo_failed "$line" "The browser using ${dir/#$HOME/\~} is running — quit it and run --undo again"
                     continue
+                fi
+                # Only while the flag is still what this script set: Default
+                # after a --disable of an Enabled flag, Enabled otherwise. Back
+                # already, or set some other way since (to Disabled in
+                # chrome://flags, say): that's the user's, left as it is (Codex
+                # review 24D, finding 2). Unreadable: tried below, and kept.
+                state=$(chrome_flag "$dir" status 2>/dev/null) || state=""
+                if [[ -n "$state" ]]; then
+                    if [[ "$state" == "${prev//-/ }" ]]; then
+                        echo "  – ${dir/#$HOME/\~}: flag already back to $(chrome_flag_word "$state")"
+                        rm -f "$dir/Local State$CHROME_BACKUP_SUFFIX"
+                        continue
+                    fi
+                    if [[ "$state" != "$([[ "$prev" == ENABLED ]] && echo "not set" || echo ENABLED)" ]]; then
+                        echo "  – ${dir/#$HOME/\~}: flag changed since (now $(chrome_flag_word "$state")), left as it is"
+                        rm -f "$dir/Local State$CHROME_BACKUP_SUFFIX"
+                        continue
+                    fi
                 fi
                 case "$prev" in
                     DISABLED)
@@ -1484,14 +1582,13 @@ portal_allow() {
         echo "✓ $label: already allowed"
         return 0
     fi
+    local kind=portal
+    [[ -n "$state" ]] && kind=portal-was-no
+    record_before portal "$id" "$kind $id" || { not_recorded "$label"; return 1; }
     if ! portal_store SetPermission sbssas devices true camera "$id" 1 yes &>/dev/null; then
+        record_drop
         echo "⚠ $label: could not store the permission"
         return 1
-    fi
-    if [[ -n "$state" ]]; then
-        recorded portal "$id" || record "portal-was-no $id"
-    else
-        recorded portal "$id" || record "portal $id"
     fi
     echo "✓ $label: allowed"
 }
@@ -1554,13 +1651,14 @@ set_targets() {
                 echo "✓ $label: already $([[ "$want" == on ]] && echo on || echo at Default)"
                 continue
             fi
+            record_before chrome "$dir" "chrome ${before// /-} $dir" || { not_recorded "$label"; failed=1; continue; }
             [[ -e "$dir/Local State$CHROME_BACKUP_SUFFIX" ]] \
                 || cp -p "$dir/Local State" "$dir/Local State$CHROME_BACKUP_SUFFIX" 2>/dev/null || true
             if [[ "$want" == on ]]; then flag_args=(set 1); else flag_args=(remove); fi
             if chrome_flag "$dir" "${flag_args[@]}" 2>/dev/null; then
-                recorded chrome "$dir" || record "chrome ${before// /-} $dir"
                 echo "✓ $label: flag $([[ "$want" == on ]] && echo enabled || echo back to Default)"
             else
+                record_drop
                 echo "⚠ $label: could not update Local State"; failed=1
             fi
         elif [[ -n "${firefox_files[$target]:-}" ]]; then
@@ -1581,6 +1679,10 @@ set_targets() {
                 to=false
             elif [[ "$want" == on ]]; then
                 to=true
+            elif [[ "$sys_value" == true ]] && ! flatpak_profile "$prefs"; then
+                # The distro's Firefox turns it on (Fedora): back to the default
+                # would still be on, so off goes into the profile.
+                to=false
             else
                 to="unset"
             fi
@@ -1593,8 +1695,8 @@ set_targets() {
                 echo "⚠ Firefox is running. It rewrites prefs.js when it quits and would undo this. Quit Firefox completely, then try again."
                 failed=1; continue
             fi
+            record_before firefox "$prefs" "firefox $prefs ${value:-unset}" || { not_recorded "$label"; failed=1; continue; }
             if firefox_set_pref "$prefs" "$to"; then
-                recorded firefox "$prefs" || record "firefox $prefs ${value:-unset}"
                 eff=$(firefox_effective "$prefs" "$sys_value")
                 case "$to" in
                     true)  echo "✓ $label: pref on" ;;
@@ -1602,6 +1704,7 @@ set_targets() {
                     *)     echo "✓ $label: pref back to Firefox's default ($([[ "${eff%% *}" == true ]] && echo on || echo off))" ;;
                 esac
             else
+                record_drop
                 echo "⚠ $label: could not update prefs.js"; failed=1
             fi
         else
