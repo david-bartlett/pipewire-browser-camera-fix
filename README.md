@@ -73,7 +73,7 @@ Chrome keeps its flags in each profile's `Local State` file, which it rewrites w
 
 - **Not set:** turned on (Enter or `--yes`).
 - **Disabled:** someone may have chosen that, so it always asks first, even with `--yes`.
-- **`--undo`:** puts each profile back to what it was before: Default, or Disabled.
+- **`--undo`:** puts each profile back to what it was before: Default, or Disabled. A Chrome flag or Firefox pref you've changed since the script set it is left as it is.
 
 It needs `python3` to edit the file. Without it, it tells you to set the flag by hand: open `chrome://flags/#enable-webrtc-pipewire-camera`, set it to **Enabled**, then fully quit and reopen Chrome.
 

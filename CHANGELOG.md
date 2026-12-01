@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Firefox `--undo` only puts back what the script set**
+  The record now also says what the script left in `prefs.js`. `--undo` puts the earlier value back only while the pref still says that; one you changed since (in `about:config`, say) is left as it is, and its record is dropped. Records from before this still put the earlier value back.
 - **Only what's still its own is taken back**
   `--undo` puts a Chrome-family flag back only while it's still what the script set: one you've changed since (to Disabled in the flags page, say) is left as it is. Its copy of Edge's menu entry is only deleted while it's still Edge's entry plus the switch; if you've edited it, only the switch and its mark come out and your changes stay. `--disable` does the same for Edge.
   Each change is recorded before it's made, so a change can't happen with nothing for `--undo` to find; if the record can't be written, nothing is changed. A failed `flatpak ps` counts as "running", so a Flatpak browser's profile isn't edited while it may be open. From Codex review 24D of galaxybook-intel-camera.
