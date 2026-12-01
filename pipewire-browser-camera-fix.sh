@@ -33,11 +33,12 @@
 #   --status  the same checks as --check, as tab-separated lines for other
 #             programs (a settings window, say); changes nothing
 #   --enable TARGET, --disable TARGET
-#             turn one browser's setting on or off. Off is the browser's own
-#             default where that's off; where it's on (snap Firefox, which
-#             can crash on PipeWire, and a distro's Firefox that turns it on,
-#             as Fedora's does), off is written into the profile, so off is
-#             always off. TARGET is a Chrome-family profile
+#             turn one browser's setting on or off. For Firefox, the
+#             profile's line is only there when it differs from the default
+#             (the distro package's, Fedora's turning it on, or Firefox's own,
+#             off): back to the default takes the line out, the other way
+#             writes it. Snap Firefox stays off (it can crash on PipeWire).
+#             TARGET is a Chrome-family profile
 #             folder, a Firefox prefs.js or an Edge command (Edge's switch goes
 #             in its flags file or menu entry), as --status lists them. Can be
 #             given more than once; recorded for --undo like any change.
@@ -1046,6 +1047,19 @@ firefox_effective() {
     fi
 }
 
+# What to write into prefs.js to get WANT (true or false) in this profile:
+# the value, or "unset" (take the line out) when WANT is the default anyway.
+# The default is the native package's (Fedora's turns it on) or Firefox's
+# own, false. A line that matches the default is never written: Firefox drops
+# it when it quits (it only saves prefs that differ from the default), so on
+# Fedora a "true" went at the next quit and the profile then said nothing
+# (David, 1 Dec 2026).
+firefox_write_value() {  # prefs.js want sys_value
+    local default=false
+    if [[ -n "${3:-}" ]] && ! snap_profile "$1" && ! flatpak_profile "$1"; then default=$3; fi
+    if [[ "$2" == "$default" ]]; then echo unset; else echo "$2"; fi
+}
+
 # Short label for the status list, like the Chrome lines: "Firefox",
 # "Firefox (snap)", "Firefox (flatpak)". $2 set: also name the profile, for
 # when one kind of Firefox has more than one profile in use.
@@ -1141,7 +1155,7 @@ check_firefox_pref() {
         for prefs in "${turn_off[@]}"; do change+=("$prefs"); to+=(false); done
     fi
     if (( ${#turn_on[@]} )) && ask "Turn the pref on in the other profiles above that don't have it?"; then
-        for prefs in "${turn_on[@]}"; do change+=("$prefs"); to+=(true); done
+        for prefs in "${turn_on[@]}"; do change+=("$prefs"); to+=("$(firefox_write_value "$prefs" true "$sys_value")"); done
     fi
     (( ${#change[@]} )) || return 0
     if firefox_running; then
@@ -1156,7 +1170,9 @@ check_firefox_pref() {
         record_before firefox "$prefs" "firefox $prefs ${value:-unset}" \
             || { echo "  $(not_recorded "$(profile_label "$prefs")")"; continue; }
         if firefox_set_pref "$prefs" "${to[$i]}"; then
-            if [[ "${to[$i]}" == true ]]; then
+            # "unset" here is on too: the line taken out, so the distro's own
+            # "on" applies (firefox_write_value).
+            if [[ "${to[$i]}" != false ]]; then
                 echo "  ✓ $(profile_label "$prefs"): pref on (backup: prefs.js$FF_BACKUP_SUFFIX)"
             else
                 echo "  ✓ $(profile_label "$prefs"): pref off (backup: prefs.js$FF_BACKUP_SUFFIX)"
@@ -1677,18 +1693,14 @@ set_targets() {
                     failed=1; continue
                 fi
                 to=false
-            elif [[ "$want" == on ]]; then
-                to=true
-            elif [[ "$sys_value" == true ]] && ! flatpak_profile "$prefs"; then
-                # The distro's Firefox turns it on (Fedora): back to the default
-                # would still be on, so off goes into the profile.
-                to=false
             else
-                to="unset"
+                # On or off away from the default: the line. Back to the
+                # default: no line (firefox_write_value).
+                to=$(firefox_write_value "$prefs" "$([[ "$want" == on ]] && echo true || echo false)" "$sys_value")
             fi
             value=$(firefox_pref_value "$prefs")
             if [[ "${value:-unset}" == "$to" ]]; then
-                echo "✓ $label: already $([[ "$to" == true ]] && echo on || echo off)"
+                echo "✓ $label: already $([[ "$want" == on ]] && echo on || echo off)"
                 continue
             fi
             if firefox_running; then
