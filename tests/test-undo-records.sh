@@ -227,11 +227,11 @@ echo "first record kept"
 new_env
 prefs=$(firefox_profile '')
 run_fix --yes > /dev/null
-[[ "$(browser_records)" == "firefox $prefs unset" ]] && ok "first run recorded the original" || bad "record: $(browser_records)"
+[[ "$(browser_records)" == "firefox $prefs unset:true" ]] && ok "first run recorded the original and what it set" || bad "record: $(browser_records)"
 sed -i 's/true);/false);/' "$prefs"
 run_fix --yes > /dev/null
 grep -q 'allow-pipewire", true' "$prefs" && ok "second run turned it on again" || bad "second run didn't change it"
-[[ "$(browser_records)" == "firefox $prefs unset" ]] && ok "no second record" || bad "record now: $(browser_records)"
+[[ "$(browser_records)" == "firefox $prefs unset:true" ]] && ok "no second record" || bad "record now: $(browser_records)"
 run_fix --undo > /dev/null
 grep -q 'allow-pipewire' "$prefs" && bad "--undo put back an in-between value: $(grep allow-pipewire "$prefs")" \
     || ok "--undo put back the original (unset)"
@@ -393,6 +393,40 @@ else
 fi
 grep -q "kept" <<< "$out" && ok "  and it says it was kept" || bad "  not said: $out"
 EDGE_DATA_DIRS=""
+
+# ── Firefox --undo puts back only what the fix set ───────────────────────────
+echo
+echo "Firefox --undo: only while the pref is still what the fix set"
+
+new_env
+prefs=$(firefox_profile '')
+run_fix --yes > /dev/null
+sed -i 's/allow-pipewire", true/allow-pipewire", false/' "$prefs"   # the user's own change since
+run_fix --undo > /dev/null; rc=$?
+grep -q 'allow-pipewire", false' "$prefs" && ok "a pref the user changed since is left alone" || bad "undo changed it: $(grep allow-pipewire "$prefs")"
+[[ -z "$(browser_records)" ]] && ok "  and its record is dropped" || bad "  record kept: $(browser_records)"
+
+new_env
+prefs=$(firefox_profile '')
+run_fix --yes > /dev/null
+run_fix --undo > /dev/null
+grep -q 'allow-pipewire' "$prefs" && bad "--undo left the pref the fix set" || ok "a pref still as the fix set it goes back"
+
+new_env
+prefs=$(firefox_profile '')
+run_fix --yes > /dev/null
+run_fix --disable "$prefs" > /dev/null 2>&1   # a later change by the fix: it now says what that one left
+[[ "$(browser_records)" == "firefox $prefs unset:unset" ]] && ok "a later change updates what the record says it set" || bad "record: $(browser_records)"
+run_fix --undo > /dev/null
+grep -q 'allow-pipewire' "$prefs" && bad "--undo changed an untouched pref" || ok "  --undo still has nothing to change"
+
+new_env
+prefs=$(firefox_profile 'user_pref("media.webrtc.camera.allow-pipewire", true);
+')
+mkdir -p "${STATE%/*}"; mkdir -p "${STATE%/*}"
+printf '%s\n' "firefox $prefs unset" > "$STATE"   # a record from before this change: no ":SET"
+run_fix --undo > /dev/null
+grep -q 'allow-pipewire' "$prefs" && bad "an older record wasn't put back" || ok "an older record (no :SET) is still put back"
 
 echo
 echo "  $PASS passed, $FAIL failed"

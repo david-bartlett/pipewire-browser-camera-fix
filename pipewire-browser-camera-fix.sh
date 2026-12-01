@@ -182,6 +182,24 @@ not_recorded() {  # label
     echo "⚠ $1: couldn't save the record --undo needs (${STATE_FILE/#$HOME/\~}), so nothing was changed"
 }
 
+# A Firefox record is "firefox PREFS BEFORE:SET": BEFORE is what prefs.js said
+# before (or "unset"), SET what this script then left there. --undo puts BEFORE
+# back only while the pref still says SET; a pref changed since is the user's
+# (an older record has no ":SET" and is always put back).
+firefox_record_set() {  # prefs.js set
+    local tmp line field
+    [[ -f "$STATE_FILE" ]] || return 0
+    tmp=$(mktemp "$STATE_FILE.XXXXXX") || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "firefox $1 "* ]]; then
+            field=${line##* }
+            line="firefox $1 ${field%%:*}:$2"
+        fi
+        printf '%s\n' "$line"
+    done < "$STATE_FILE" > "$tmp"
+    mv -f "$tmp" "$STATE_FILE" || rm -f "$tmp"
+}
+
 # Is there a record already for this profile or portal app ID? $1 is chrome,
 # firefox, portal or edge, $2 the profile folder, prefs.js, app ID or Edge's
 # flags file or menu entry. The first
@@ -1170,6 +1188,7 @@ check_firefox_pref() {
         record_before firefox "$prefs" "firefox $prefs ${value:-unset}" \
             || { echo "  $(not_recorded "$(profile_label "$prefs")")"; continue; }
         if firefox_set_pref "$prefs" "${to[$i]}"; then
+            firefox_record_set "$prefs" "${to[$i]}"
             # "unset" here is on too: the line taken out, so the distro's own
             # "on" applies (firefox_write_value).
             if [[ "${to[$i]}" != false ]]; then
@@ -1274,7 +1293,7 @@ undo_changes() {
         echo "Nothing to undo — this script hasn't changed anything."
         return 0
     fi
-    local line kind rest entries id plabel prefs prev tool dir state out failed=0
+    local line kind rest entries id plabel prefs prev tool dir state out failed=0 set_by_us now
     local -a keep=()
 
     # undo_failed LINE MESSAGE: the change couldn't be undone; say why and keep it.
@@ -1317,9 +1336,17 @@ undo_changes() {
             firefox)
                 prefs="${rest% *}"
                 prev="${rest##* }"
+                set_by_us=""
+                if [[ "$prev" == *:* ]]; then set_by_us=${prev#*:}; prev=${prev%%:*}; fi
                 [[ -f "$prefs" ]] || { echo "  – $prefs is gone, nothing to put back"; continue; }
                 if firefox_running; then
                     undo_failed "$line" "Firefox is running — quit it and run --undo again to restore $(profile_label "$prefs")"
+                    continue
+                fi
+                # Changed since this script set it: that's the user's choice now.
+                now=$(firefox_pref_value "$prefs")
+                if [[ -n "$set_by_us" && "${now:-unset}" != "$set_by_us" ]]; then
+                    echo "  – $(profile_label "$prefs"): the pref was changed since this script set it, left as it is"
                     continue
                 fi
                 if firefox_set_pref "$prefs" "$prev"; then
@@ -1709,6 +1736,7 @@ set_targets() {
             fi
             record_before firefox "$prefs" "firefox $prefs ${value:-unset}" || { not_recorded "$label"; failed=1; continue; }
             if firefox_set_pref "$prefs" "$to"; then
+                firefox_record_set "$prefs" "$to"
                 eff=$(firefox_effective "$prefs" "$sys_value")
                 case "$to" in
                     true)  echo "✓ $label: pref on" ;;
