@@ -57,13 +57,13 @@ A settings window can show the same checks and change one browser at a time:
 
 ```
 chrome	label=Google Chrome	target=/home/me/.config/google-chrome	flag=off	running=yes
-firefox	label=Firefox	target=/home/me/.mozilla/firefox/abc.default-release/prefs.js	pref=off	from=default	kind=native	profile=abc.default-release	default=yes	running=no
+firefox	label=Firefox	target=/home/me/.mozilla/firefox/abc.default-release/prefs.js	pref=off	from=default	distro=none	kind=native	profile=abc.default-release	default=yes	running=no
 portal	id=com.google.Chrome	state=yes
 ```
 
 The kinds are `chrome`, `firefox`, `firefox-none` (with `installed=yes` when Firefox is there but has never been opened), `firefox-unused`, `portal`, `chrome-none`, `portal-none`, `portal-unreachable` and `no-python`. The comment above `status_report` in the script lists every field. Ignore fields you don't know: more may be added.
 
-`--enable` and `--disable` take a `target` from `--status`: a Chrome-family profile folder, or a Firefox `prefs.js`. Only profiles the script finds itself are changed. `--enable` turns the flag or pref on in that profile; `--disable` takes it out again (the Chrome flag back to Default, Firefox's line out of `prefs.js`; snap Firefox: off). Only what's in the profile counts, for Firefox as for the Chrome flag. They refuse, with the reason, while that browser runs, for snap Firefox (`--enable`) and where a `user.js` decides, and exit 1 if any target wasn't changed. Each change is recorded like any other, so `--undo` still goes back to how things were before the first change.
+`--enable` and `--disable` take a `target` from `--status`: a Chrome-family profile folder, or a Firefox `prefs.js`. Only profiles the script finds itself are changed. `--enable` turns the flag or pref on; `--disable` turns it off. Off is the browser's own default where that's off. Where the default is on (snap Firefox, and a distro's Firefox that turns it on, as Fedora's does), off is written into the profile, so off is always off. They refuse, with the reason, while that browser runs, for snap Firefox (`--enable`) and where a `user.js` decides, and exit 1 if any target wasn't changed. Each change is recorded like any other, so `--undo` still goes back to how things were before the first change.
 
 `--allow ID` stores the portal camera permission for one app ID that `--status` lists: for a stored "no", or for "not set" on a desktop that can't show the dialog (GNOME). `--allow ''` is the empty ID (below), and only clears a stored "no" there. It's recorded too, so `--undo` puts back what was there.
 
@@ -147,6 +147,7 @@ Not every version does it: Firefox 161.0-1 on Ubuntu 26.10 worked with the pref 
 The script shows Firefox the same way as Chrome, `Firefox: ENABLED` or `DISABLED`, with `Firefox (snap)` and `Firefox (flatpak)` for those. When one kind of Firefox has several profiles in use, each is named, and the one Firefox opens by default is marked (from `installs.ini`, or `profiles.ini` on older setups). It leaves some profiles alone:
 
 - **Profiles Firefox doesn't use.** Since Firefox 147, new profiles go in `~/.config/mozilla/firefox`, but only when `~/.mozilla` doesn't exist. While it does, Firefox keeps using `~/.mozilla/firefox` and never reads `~/.config/mozilla`. Profiles there aren't listed or changed; the script just says how many it skipped. Flatpak Firefox works the same way inside `~/.var/app/org.mozilla.firefox`.
+- **Profiles that are already on through the package's own default.** Fedora's Firefox package turns the pref on in `firefox-redhat-default-prefs.js`, so a profile without the line is already on. The script reads the defaults a native Firefox package ships, so such a profile shows as `ENABLED` and isn't changed.
 - **Profiles with a `user.js` that sets the pref.** Firefox applies `user.js` at every start, over `prefs.js`, so the script says so and leaves that line for you to change.
 
 ## What it changes
@@ -173,7 +174,7 @@ Changes made before the project was renamed are in `~/.local/state/browser-camer
 - **Ubuntu 26.04 (GNOME):** the same hang with Chrome, and the script fixes it. Snap Firefox crashed with the PipeWire pref on, so the script keeps it off there. With Mozilla's deb Firefox ([packages.mozilla.org](https://packages.mozilla.org/apt)) instead of the snap, the camera works with the pref on.
 - **Debian 13 (KDE):** Chrome and Firefox work with nothing changed.
 - **EndeavourOS (GNOME):** the script fixes it; the camera then works in Chrome and Firefox.
-- **Fedora 45 (KDE):** the Firefox check, with an unused profile in `~/.config/mozilla` (skipped). Fedora's Firefox package turns the pref on by default, but only the profile counts, so the script still writes it there.
+- **Fedora 45 (KDE):** the Firefox check, with an unused profile in `~/.config/mozilla` (skipped) and Fedora's package default turning the pref on.
 
 ## Tests
 
@@ -182,4 +183,4 @@ Changes made before the project was renamed are in `~/.local/state/browser-camer
 ./tests/test-undo-records.sh
 ```
 
-These need no browser, portal or session bus. They cover the app IDs, stored decisions, Firefox profiles (including Firefox running, profiles Firefox doesn't use, and `user.js`), the Chrome flag, `--check` and `--undo` (including what it keeps when something can't be put back), and `--status`, `--enable` and `--disable`. `test-undo-records.sh` runs the whole script: what `--undo` keeps and retries, a change recorded before it's made, a failed `flatpak ps`, and `--undo` leaving what you've changed since (the same test is in galaxybook-intel-camera).
+These need no browser, portal or session bus. They cover the app IDs, stored decisions, Firefox profiles (including Firefox running, profiles Firefox doesn't use, package defaults and `user.js`), the Chrome flag, `--check` and `--undo` (including what it keeps when something can't be put back), and `--status`, `--enable` and `--disable`. `test-undo-records.sh` runs the whole script: what `--undo` keeps and retries, a change recorded before it's made, a failed `flatpak ps`, and `--undo` leaving what you've changed since (the same test is in galaxybook-intel-camera).

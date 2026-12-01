@@ -7,8 +7,8 @@
 #   2. A stored "no" is never changed without a person saying so, even --yes.
 #   3. Firefox prefs are never edited while Firefox runs (it rewrites prefs.js
 #      on exit), and only the profiles that need it are touched: not profiles
-#      Firefox doesn't use, and not ones where a user.js decides. Only the
-#      profile counts: a distro package's default for the pref isn't read.
+#      Firefox doesn't use, not ones already on by the package's default, and
+#      not ones where a user.js decides.
 #   4. --undo puts back exactly what the script changed, and nothing else.
 #   6. The Chrome flag is set in Local State directly, never while the browser
 #      runs, never over a Disabled without asking, and --undo restores each
@@ -151,7 +151,7 @@ run() {
         PATH="$d/bin:$d/snapbin"
         HOME="$d/home"
         unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME MOZ_LEGACY_HOME
-        # shellcheck disable=SC2034  # a package default, there to show it isn't read
+        # shellcheck disable=SC2034  # read by firefox_system_default
         FF_SYSTEM_ROOT="$d/sys"
         # shellcheck disable=SC2034  # read by the evaluated functions
         MODE="$mode"
@@ -164,7 +164,7 @@ run() {
                   portal_camera_state portal_id_label running_chromium_scope_ids firefox_prefs_files \
                   firefox_pref_value firefox_running firefox_set_pref profile_label snap_profile \
                   flatpak_profile firefox_unused_profile firefox_default_profile \
-                  firefox_user_js_value firefox_status_label firefox_effective \
+                  firefox_system_default firefox_user_js_value firefox_status_label firefox_effective \
                   chrome_profiles chrome_installed chrome_running chrome_flag \
                   check_environment check_chromium_flag check_firefox_pref check_portal \
                   undo_changes status_report set_targets portal_allow portal_stored_only_ids \
@@ -264,10 +264,8 @@ run "$d" yes
 check "Firefox running: prefs.js not edited" '[[ "$(pref_in "$d" .mozilla/firefox/abc.default-release)" == false ]]'
 check "Firefox running: told to quit it" 'grep -q "Firefox is running" "$d/out"'
 
-# Firefox 147+ ignores ~/.config/mozilla while ~/.mozilla exists. Fedora's
-# package turns the pref on by default (Fedora 45, KDE), but only the profile
-# counts, as for the Chrome-family flag: a profile with no line is off, and
-# turned on (galaxybook-intel-camera, 1 Dec 2026).
+# Firefox 147+ ignores ~/.config/mozilla while ~/.mozilla exists, and Fedora's
+# package turns the pref on by default (Fedora 45, KDE).
 d=$(new_env)
 add_profile "$d" .mozilla/firefox/txwhf7mb.default-release
 printf '[Install11457493C5A56847]\nDefault=txwhf7mb.default-release\nLocked=1\n' \
@@ -277,16 +275,15 @@ printf '[Install11457493C5A56847]\nDefault=jidixcko.default-release\nLocked=1\n'
     > "$d/home/.config/mozilla/firefox/installs.ini"
 system_default "$d" usr/lib64/firefox/browser/defaults/preferences/firefox-redhat-default-prefs.js true
 run "$d" yes
-check "Fedora: the package's default isn't read: no line is DISABLED" \
-    'grep -qx "  Firefox: *DISABLED" "$d/out"'
-check "Fedora: and the used profile is turned on" \
-    '[[ "$(pref_in "$d" .mozilla/firefox/txwhf7mb.default-release)" == true ]]'
+check "Fedora: unset pref shown as ENABLED, from the package default" \
+    'grep -qx "  Firefox: *ENABLED" "$d/out"'
+check "Fedora: profile already on by default not edited" \
+    '[[ ! -e "$d/home/.mozilla/firefox/txwhf7mb.default-release/prefs.js.pipewire-browser-camera-fix.bak" ]]'
 check "unused profile counted" 'grep -q "1 unused profile(s) skipped" "$d/out"'
 check "unused profile not listed" '! grep -q "jidixcko" "$d/out"'
 check "unused XDG profile not edited" '[[ "$(pref_in "$d" .config/mozilla/firefox/jidixcko.default-release)" == false ]]'
 check "says which folder Firefox reads" 'grep -q "Firefox reads ~/.mozilla/firefox" "$d/out"'
-check "only the used profile recorded" \
-    '[[ "$(state_of "$d" | grep "^firefox ")" == "firefox $d/home/.mozilla/firefox/txwhf7mb.default-release/prefs.js unset" ]]'
+check "nothing recorded" '[[ -z "$(state_of "$d")" ]]'
 
 d=$(new_env)
 add_profile "$d" .config/mozilla/firefox/xyz.default-release false
@@ -305,7 +302,7 @@ d=$(new_env)
 add_profile "$d" .var/app/org.mozilla.firefox/.mozilla/firefox/fp.default-release
 system_default "$d" usr/lib64/firefox/browser/defaults/preferences/firefox-redhat-default-prefs.js true
 run "$d" yes
-check "Flatpak: off with no line, and turned on" \
+check "Flatpak: the native package's default doesn't apply" \
     '[[ "$(pref_in "$d" .var/app/org.mozilla.firefox/.mozilla/firefox/fp.default-release)" == true ]]'
 
 d=$(new_env)
@@ -617,7 +614,7 @@ l=$(line_of "$d" chrome "$d/home/$C")
 check "status: Chromium off" '[[ "$(field "$l" flag)" == off ]]'
 l=$(line_of "$d" firefox abc.default-release)
 check "status: native Firefox off, from Firefox's default" \
-    '[[ "$(field "$l" pref)" == off && "$(field "$l" from)" == default && "$(field "$l" kind)" == native ]] && [[ "$l" != *distro=* ]]'
+    '[[ "$(field "$l" pref)" == off && "$(field "$l" from)" == default && "$(field "$l" kind)" == native && "$(field "$l" distro)" == none ]]'
 check "status: target is the prefs.js" '[[ "$(field "$l" target)" == "$d/home/.mozilla/firefox/abc.default-release/prefs.js" ]]'
 l=$(line_of "$d" firefox def.default)
 check "status: snap Firefox listed as snap" '[[ "$(field "$l" kind)" == snap && "$(field "$l" label)" == "Firefox (snap)" ]]'
@@ -641,24 +638,34 @@ check "status: Firefox installed, never opened" 'grep -qxP "firefox-none\tinstal
 run "$d" yes
 check "check: Firefox never opened: told to open it once" 'grep -q "Open Firefox once and close it, then run this again" "$d/out"'
 
-# Only the profile counts: On writes true, Off takes the line out, whatever the
-# distro's package sets by default (galaxybook-intel-camera, 1 Dec 2026).
+# Fedora: the package turns the pref on, so off goes into the profile: off is
+# always off (galaxybook-intel-camera, 1 Dec 2026: the settings window's
+# Firefox switch).
 d=$(new_env)
 add_profile "$d" .mozilla/firefox/abc.default-release true
 system_default "$d" usr/lib64/firefox/defaults/pref/firefox-redhat-default-prefs.js true
-FP="$d/home/.mozilla/firefox/abc.default-release/prefs.js"
-run "$d" set "off $FP"
-check "disable: the line taken out, Fedora's default or not" \
-    '[[ -z "$(pref_in "$d" .mozilla/firefox/abc.default-release)" ]] && grep -q "pref off (its line taken out of prefs.js)" "$d/out"'
 run "$d" status
 # shellcheck disable=SC2034  # l is read by the check strings (eval)
 l=$(line_of "$d" firefox abc.default-release)
-check "  status after: off, from Firefox's default, no distro field" '[[ "$(field "$l" pref)" == off && "$(field "$l" from)" == default && "$l" != *distro=* ]]'
+check "status: Fedora's default shown as distro=on" '[[ "$(field "$l" distro)" == on && "$(field "$l" from)" == prefs.js ]]'
+FP="$d/home/.mozilla/firefox/abc.default-release/prefs.js"
+run "$d" set "off $FP"
+check "disable on Fedora: false in the profile, so it's really off" \
+    '[[ "$(pref_in "$d" .mozilla/firefox/abc.default-release)" == false ]] && grep -q "pref off" "$d/out"'
+run "$d" status
+l=$(line_of "$d" firefox abc.default-release)
+check "  status after: off, from prefs.js" '[[ "$(field "$l" pref)" == off && "$(field "$l" from)" == prefs.js ]]'
 run "$d" set "on $FP"
 check "  enable again: true" '[[ "$(pref_in "$d" .mozilla/firefox/abc.default-release)" == true ]]'
 run "$d" undo
-check "  --undo: back to the original (true, as before the first change)" \
+check "  --undo: back to the original (true, as it was before the first change)" \
     '[[ "$(pref_in "$d" .mozilla/firefox/abc.default-release)" == true && -z "$(state_of "$d")" ]]'
+d=$(new_env)
+add_profile "$d" .mozilla/firefox/abc.default-release true
+FP="$d/home/.mozilla/firefox/abc.default-release/prefs.js"
+run "$d" set "off $FP"
+check "disable with no package default: our line removed (Firefox's own default is off)" \
+    '[[ -z "$(pref_in "$d" .mozilla/firefox/abc.default-release)" ]]'
 
 # The Chrome flag, one profile at a time.
 d=$(new_env)

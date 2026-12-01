@@ -33,10 +33,11 @@
 #   --status  the same checks as --check, as tab-separated lines for other
 #             programs (a settings window, say); changes nothing
 #   --enable TARGET, --disable TARGET
-#             turn one browser's setting on, or off again: Chrome-family
-#             browsers' flag back to Default, Firefox's line taken out of the
-#             profile (snap Firefox: off, as it can crash on PipeWire). Only
-#             what's in the profile counts. TARGET is a Chrome-family profile
+#             turn one browser's setting on or off. Off is the browser's own
+#             default where that's off; where it's on (snap Firefox, which
+#             can crash on PipeWire, and a distro's Firefox that turns it on,
+#             as Fedora's does), off is written into the profile, so off is
+#             always off. TARGET is a Chrome-family profile
 #             folder, a Firefox prefs.js or an Edge command (Edge's switch goes
 #             in its flags file or menu entry), as --status lists them. Can be
 #             given more than once; recorded for --undo like any change.
@@ -396,6 +397,28 @@ firefox_default_profile() {
         /^Default=1$/   { def = 1 }
         END             { if (path == want && def) found = 1; exit !found }
     ' "$root/profiles.ini"
+}
+
+# The default a native Firefox package ships for the pref, as "value file":
+# Fedora's firefox-redhat-default-prefs.js turns it on, for example. Nothing
+# when no package sets it, and the pref is then off (Mozilla's default).
+# FF_SYSTEM_ROOT is for the tests.
+firefox_system_default() {
+    local r="${FF_SYSTEM_ROOT:-}" dir file line found=""
+    local -a files=()
+    for dir in "$r"/usr/lib64/firefox "$r"/usr/lib/firefox "$r"/usr/lib64/firefox-esr \
+               "$r"/usr/lib/firefox-esr "$r"/opt/firefox; do
+        files+=("$dir"/defaults/pref/*.js "$dir"/browser/defaults/preferences/*.js)
+    done
+    files+=("$r"/etc/firefox/syspref.js "$r"/etc/firefox/pref/*.js "$r"/etc/firefox-esr/*.js)
+    for file in "${files[@]}"; do
+        [[ -f "$file" ]] || continue
+        line=$(sed -n 's/^[[:space:]]*\(pref\|defaultPref\|lockPref\)("media\.webrtc\.camera\.allow-pipewire",[[:space:]]*\(true\|false\)).*/\2/p' \
+            "$file" 2>/dev/null | tail -1)
+        [[ -n "$line" ]] && found="$line ${file##*/}"
+    done
+    [[ -n "$found" ]] && echo "$found"
+    return 0
 }
 
 # A user.js beside prefs.js is read at every start and wins over prefs.js:
@@ -1005,17 +1028,19 @@ snap_profile() { [[ "$1" == "$HOME"/snap/* ]]; }
 flatpak_profile() { [[ "$1" == "$HOME"/.var/app/* ]]; }
 
 # The value Firefox uses for the pref in this profile, and where it comes from,
-# as "VALUE SOURCE": user.js, then prefs.js, then Firefox's own ("default":
-# off). Only the profile counts, as for the Chrome-family flag: what a distro's
-# Firefox package sets by default isn't read (David, 1 Dec 2026).
+# as "VALUE SOURCE": user.js, then prefs.js, then the native package's own
+# default ("distro": Fedora turns it on), then Firefox's ("default": off).
+# $2 is the package default's value (firefox_system_default), or empty.
 firefox_effective() {
-    local prefs="$1" user_js value
+    local prefs="$1" sys_value="${2:-}" user_js value
     user_js=$(firefox_user_js_value "$prefs")
     value=$(firefox_pref_value "$prefs")
     if [[ -n "$user_js" ]]; then
         echo "$user_js user.js"
     elif [[ -n "$value" ]]; then
         echo "$value prefs.js"
+    elif [[ -n "$sys_value" ]] && ! snap_profile "$prefs" && ! flatpak_profile "$prefs"; then
+        echo "$sys_value distro"
     else
         echo "false default"
     fi
@@ -1043,7 +1068,7 @@ check_firefox_pref() {
     local -a files=() used=() turn_on=() turn_off=()
     local -A per_kind=()
     local prefs value user_js effective used_root unused_root="" label status kind
-    local snaps=0 unused=0 user_js_set=0
+    local sys sys_value="" snaps=0 unused=0 user_js_set=0
     mapfile -t files < <(firefox_prefs_files)
     if (( ${#files[@]} == 0 )); then
         if firefox_installed; then
@@ -1055,6 +1080,8 @@ check_firefox_pref() {
         fi
         return 0
     fi
+    sys=$(firefox_system_default)
+    [[ -n "$sys" ]] && sys_value=${sys%% *}
 
     # Profiles Firefox doesn't read are counted, not listed.
     for prefs in "${files[@]}"; do
@@ -1070,7 +1097,7 @@ check_firefox_pref() {
 
     for prefs in "${used[@]}"; do
         user_js=$(firefox_user_js_value "$prefs")
-        effective=$(firefox_effective "$prefs")
+        effective=$(firefox_effective "$prefs" "$sys_value")
         effective=${effective%% *}
 
         kind=$(firefox_status_label "$prefs")
@@ -1414,8 +1441,8 @@ undo_changes() {
 #                  (a profile whose browser isn't installed any more isn't listed)
 #   chrome-unopened label= (installed, never opened: no settings yet)
 #   pipewire-native label= (uses the camera through PipeWire with nothing to set: GNOME Web)
-#   firefox        label= target=<prefs.js> pref=on|off from=user.js|prefs.js|default
-#                  kind=native|snap|flatpak profile=<folder name>
+#   firefox        label= target=<prefs.js> pref=on|off from=user.js|prefs.js|distro|default
+#                  distro=on|off|none kind=native|snap|flatpak profile=<folder name>
 #                  default=yes|no running=yes|no
 #   firefox-none   installed=yes|no (no profile: never opened, or not installed)
 #   firefox-unused count=N reads=<folder Firefox uses instead>
@@ -1424,7 +1451,7 @@ undo_changes() {
 #                  is stored: portal_stored_only_ids)
 #   portal-none    (no browser needing it)          portal-unreachable
 status_report() {
-    local line label dir state prefs eff kind
+    local line label dir state prefs eff sys sys_value="" distro kind
     local entries id
     local -a profiles=() files=()
 
@@ -1473,6 +1500,8 @@ status_report() {
     if (( ${#files[@]} == 0 )); then
         printf 'firefox-none\tinstalled=%s\n' "$(firefox_installed && echo yes || echo no)"
     else
+        sys=$(firefox_system_default)
+        [[ -n "$sys" ]] && sys_value=${sys%% *}
         local unused=0 unused_root="" used_root running
         running=$(firefox_running && echo yes || echo no)
         for prefs in "${files[@]}"; do
@@ -1483,11 +1512,15 @@ status_report() {
             if snap_profile "$prefs"; then kind=snap
             elif flatpak_profile "$prefs"; then kind=flatpak
             else kind=native; fi
-            eff=$(firefox_effective "$prefs")
+            distro=none
+            if [[ "$kind" == native && -n "$sys_value" ]]; then
+                [[ "$sys_value" == true ]] && distro=on || distro=off
+            fi
+            eff=$(firefox_effective "$prefs" "$sys_value")
             dir=${prefs%/prefs.js}
-            printf 'firefox\tlabel=%s\ttarget=%s\tpref=%s\tfrom=%s\tkind=%s\tprofile=%s\tdefault=%s\trunning=%s\n' \
+            printf 'firefox\tlabel=%s\ttarget=%s\tpref=%s\tfrom=%s\tdistro=%s\tkind=%s\tprofile=%s\tdefault=%s\trunning=%s\n' \
                 "$(firefox_status_label "$prefs")" "$prefs" \
-                "$([[ "${eff%% *}" == true ]] && echo on || echo off)" "${eff#* }" "$kind" \
+                "$([[ "${eff%% *}" == true ]] && echo on || echo off)" "${eff#* }" "$distro" "$kind" \
                 "${dir##*/}" "$(firefox_default_profile "$prefs" && echo yes || echo no)" "$running"
         done
         (( unused )) && printf 'firefox-unused\tcount=%d\treads=%s\n' "$unused" "$unused_root"
@@ -1567,9 +1600,11 @@ portal_allow() {
 # first change is recorded, so --undo still goes back to it. One line per
 # target, ✓ or ⚠ with the reason; exits 1 if any target wasn't changed.
 set_targets() {
-    local item want target line dir prefs before value label to failed=0
+    local item want target line dir prefs before value eff label to sys sys_value="" failed=0
     local -a flag_args=()
     local -A chrome_dirs=() chrome_labels=() firefox_files=()
+    sys=$(firefox_system_default)
+    [[ -n "$sys" ]] && sys_value=${sys%% *}
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         chrome_dirs[${line#*$'\t'}]=1
@@ -1644,6 +1679,10 @@ set_targets() {
                 to=false
             elif [[ "$want" == on ]]; then
                 to=true
+            elif [[ "$sys_value" == true ]] && ! flatpak_profile "$prefs"; then
+                # The distro's Firefox turns it on (Fedora): back to the default
+                # would still be on, so off goes into the profile.
+                to=false
             else
                 to="unset"
             fi
@@ -1658,10 +1697,11 @@ set_targets() {
             fi
             record_before firefox "$prefs" "firefox $prefs ${value:-unset}" || { not_recorded "$label"; failed=1; continue; }
             if firefox_set_pref "$prefs" "$to"; then
+                eff=$(firefox_effective "$prefs" "$sys_value")
                 case "$to" in
                     true)  echo "✓ $label: pref on" ;;
                     false) echo "✓ $label: pref off" ;;
-                    *)     echo "✓ $label: pref off (its line taken out of prefs.js)" ;;
+                    *)     echo "✓ $label: pref back to Firefox's default ($([[ "${eff%% *}" == true ]] && echo on || echo off))" ;;
                 esac
             else
                 record_drop

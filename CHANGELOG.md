@@ -5,8 +5,8 @@
 - **Only what's still its own is taken back**
   `--undo` puts a Chrome-family flag back only while it's still what the script set: one you've changed since (to Disabled in the flags page, say) is left as it is. Its copy of Edge's menu entry is only deleted while it's still Edge's entry plus the switch; if you've edited it, only the switch and its mark come out and your changes stay. `--disable` does the same for Edge.
   Each change is recorded before it's made, so a change can't happen with nothing for `--undo` to find; if the record can't be written, nothing is changed. A failed `flatpak ps` counts as "running", so a Flatpak browser's profile isn't edited while it may be open. From Codex review 24D of galaxybook-intel-camera.
-- **Firefox: only the profile counts**
-  As for the Chrome flag, only what's in the Firefox profile counts now. The defaults a distro's Firefox package ships (Fedora's turns the pref on) aren't read, and `--status` has no `distro=` field. A profile with no line is off; `--enable` writes the line and `--disable` takes it out. A settings window's Firefox switch then works like the other browsers': on Fedora it had no switch, and turning Firefox on took the switch away.
+- **Firefox: off is always off**
+  `--disable` used to put the pref back to Firefox's default, which on Fedora (its package turns the pref on) left it on. Now off is written into the profile where the default is on, so a settings window's Firefox switch works the same as the other browsers'. Where the default is off, it still just takes the line out.
 
 - **A snap browser isn't taken for a native one**
   A snap's command is on PATH too (`/snap/bin/chromium`), so snap Chromium on its own made the camera permission section list "Chromium, Brave, Opera and Edge" (`org.chromium.Chromium`) as well as "Chromium (snap)" (`snap.chromium`), which is what the snap really uses. A Chromium folder left in `~/.config` also counted as installed. Commands in `/snap/bin` no longer count as native installs. Found on Ubuntu 26.10.

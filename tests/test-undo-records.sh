@@ -296,25 +296,29 @@ printf '#!/bin/sh\nexit 0\n' > "$E/bin/flatpak"
 run_fix --enable "$fdir" > /dev/null
 [[ "$(labs_of "$fdir")" == "[\"$FLAG@1\"]" ]] && ok "flatpak ps works, not running: changed" || bad "flag: $(labs_of "$fdir")"
 
-# Firefox: only the profile counts, as for the Chrome-family flag. A distro's
-# Firefox default (Fedora's firefox-redhat-default-prefs.js turns the pref on)
-# isn't read: On writes true, Off takes the line out (David, 1 Dec 2026).
+# Firefox --disable: off is always off. Where the distro's Firefox turns the
+# pref on (Fedora's firefox-redhat-default-prefs.js), "back to the default"
+# would still be on, so false goes into the profile (David, 1 Dec 2026).
 new_env
 mkdir -p "$E/sys/usr/lib64/firefox/browser/defaults/preferences"
 echo 'pref("media.webrtc.camera.allow-pipewire", true);' > "$E/sys/usr/lib64/firefox/browser/defaults/preferences/firefox-redhat-default-prefs.js"
 prefs=$(firefox_profile '')
 st=$(run_fix --status)       # not piped into grep -q: under pipefail that's SIGPIPE
-grep -q $'pref=off\tfrom=default' <<< "$st" && ! grep -q 'distro=' <<< "$st" \
-    && ok "no line in the profile: off, whatever the distro's Firefox sets" || bad "status: $(grep ^firefox <<< "$st")"
-run_fix --enable "$prefs" > /dev/null
-st=$(run_fix --status)
-grep -q 'allow-pipewire", true' "$prefs" && grep -q $'pref=on\tfrom=prefs.js' <<< "$st" \
-    && ok "  --enable: true in the profile, on" || bad "  --enable: $(cat "$prefs"); $(grep ^firefox <<< "$st")"
+grep -q $'pref=on\tfrom=distro' <<< "$st" && ok "Fedora-style default: on, from the distro" || bad "status: $(grep ^firefox <<< "$st")"
 run_fix --disable "$prefs" > /dev/null
-! grep -q 'allow-pipewire' "$prefs" && ok "  --disable: the line taken out" || bad "  --disable: $(cat "$prefs")"
+st=$(run_fix --status)
+grep -q 'allow-pipewire", false' "$prefs" && grep -q $'pref=off\tfrom=prefs.js' <<< "$st" \
+    && ok "  --disable: off in the profile, so it's really off" || bad "  --disable: $(cat "$prefs"); $(grep ^firefox <<< "$st")"
 run_fix --enable "$prefs" > /dev/null
+grep -q 'allow-pipewire", true' "$prefs" && ok "  --enable: on again" || bad "  --enable: $(cat "$prefs")"
 run_fix --undo > /dev/null
 ! grep -q 'allow-pipewire' "$prefs" && ok "  --undo: back to the original (nothing in the profile)" || bad "  --undo: $(cat "$prefs")"
+
+new_env                                                     # no distro default: off is Firefox's own default
+prefs=$(firefox_profile 'user_pref("media.webrtc.camera.allow-pipewire", true);
+')
+run_fix --disable "$prefs" > /dev/null
+! grep -q 'allow-pipewire' "$prefs" && ok "no distro default: --disable takes the line out (off by default)" || bad "no distro default: $(cat "$prefs")"
 
 # ── 6. --undo takes back only what's still ours (Codex review 24D, finding 2) ─
 echo
